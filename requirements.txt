@@ -9,3 +9,4 @@ pytesseract
 pillow
 pyzbar
 opencv-python
+zxing-cpp

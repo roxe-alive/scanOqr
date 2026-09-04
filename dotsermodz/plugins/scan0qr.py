@@ -9,6 +9,12 @@ import re
 import os
 
 try:
+    import zxingcpp
+    HAS_ZXING = True
+except Exception:
+    HAS_ZXING = False
+
+try:
     from pyzbar.pyzbar import decode as pyzbar_decode
     HAS_PYZBAR = True
 except Exception:
@@ -24,17 +30,42 @@ except Exception:
 
 def scan_qr_or_barcode(image: Image.Image) -> tuple[str, str] | None:
     """
-    Scans image directly for QR code or 1D Barcode using pyzbar or OpenCV.
+    Scans image directly for QR code or 1D Barcode using zxing-cpp, pyzbar, or OpenCV.
     Returns tuple of (decoded_data, code_type) if found, else None.
     """
     image_rgb = image.convert("RGB")
+    w, h = image_rgb.size
 
-    # 1. Try pyzbar if available
+    # Multi-variant images for detection resilience
+    variants = [image_rgb]
+
+    # Add downscaled variant for large camera photos
+    if max(w, h) > 1600:
+        scale = 1600 / max(w, h)
+        resized = image_rgb.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+        variants.append(resized)
+
+    # Add contrast enhanced grayscale
+    gray = image_rgb.convert("L")
+    enhanced = ImageEnhance.Contrast(gray).enhance(2.0)
+    variants.extend([gray, enhanced])
+
+    # 1. Try ZXing-CPP (Cross-platform, highly reliable)
+    if HAS_ZXING:
+        for img in variants:
+            try:
+                results = zxingcpp.read_barcodes(img)
+                for r in results:
+                    text = r.text.strip() if hasattr(r, "text") else ""
+                    if text:
+                        fmt = str(r.format).replace("BarcodeFormat.", "").upper() if hasattr(r, "format") else "BARCODE"
+                        return text, fmt
+            except Exception:
+                pass
+
+    # 2. Try pyzbar
     if HAS_PYZBAR:
-        gray = image_rgb.convert("L")
-        enhanced = ImageEnhance.Contrast(gray).enhance(2.0)
-
-        for img in [image_rgb, gray, enhanced]:
+        for img in variants:
             try:
                 decoded_list = pyzbar_decode(img)
                 if decoded_list:
@@ -46,27 +77,33 @@ def scan_qr_or_barcode(image: Image.Image) -> tuple[str, str] | None:
             except Exception:
                 pass
 
-    # 2. Try OpenCV cv2 if available
+    # 3. Try OpenCV cv2
     if HAS_CV2:
-        try:
-            cv_img = cv2.cvtColor(np.array(image_rgb), cv2.COLOR_RGB2BGR)
+        for img in variants:
+            try:
+                cv_img = cv2.cvtColor(np.array(img.convert("RGB")), cv2.COLOR_RGB2BGR)
 
-            # QR Code Detector
-            qr_detector = cv2.QRCodeDetector()
-            data, bbox, _ = qr_detector.detectAndDecode(cv_img)
-            if data and data.strip():
-                return data.strip(), "QRCODE"
+                qr_detector = cv2.QRCodeDetector()
+                data, points, _ = qr_detector.detectAndDecode(cv_img)
+                if data and data.strip():
+                    return data.strip(), "QRCODE"
 
-            # Barcode Detector (OpenCV 4.5.3+)
-            if hasattr(cv2, "barcode") and hasattr(cv2.barcode, "BarcodeDetector"):
-                barcode_detector = cv2.barcode.BarcodeDetector()
-                retval, decoded_info, decoded_type, _ = barcode_detector.detectAndDecode(cv_img)
-                if retval and decoded_info:
-                    for d_info, d_type in zip(decoded_info, decoded_type):
-                        if d_info and d_info.strip():
-                            return d_info.strip(), str(d_type).upper()
-        except Exception:
-            pass
+                if hasattr(qr_detector, "detectAndDecodeMulti"):
+                    retval, decoded_info, _, _ = qr_detector.detectAndDecodeMulti(cv_img)
+                    if retval and decoded_info:
+                        for d_info in decoded_info:
+                            if d_info and d_info.strip():
+                                return d_info.strip(), "QRCODE"
+
+                if hasattr(cv2, "barcode") and hasattr(cv2.barcode, "BarcodeDetector"):
+                    barcode_detector = cv2.barcode.BarcodeDetector()
+                    retval, decoded_info, decoded_type, _ = barcode_detector.detectAndDecode(cv_img)
+                    if retval and decoded_info:
+                        for d_info, d_type in zip(decoded_info, decoded_type):
+                            if d_info and d_info.strip():
+                                return d_info.strip(), str(d_type).upper()
+            except Exception:
+                pass
 
     return None
 
