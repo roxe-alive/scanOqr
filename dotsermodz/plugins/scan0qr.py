@@ -9,6 +9,106 @@ import re
 import os
 
 
+def is_valid_ean_checksum(code: str) -> bool:
+    """Validate GS1 EAN/UPC/GTIN check digit (lengths 8, 12, 13, 14)."""
+    if not code.isdigit():
+        return False
+    length = len(code)
+    if length not in (8, 12, 13, 14):
+        return False
+
+    digits = [int(d) for d in code]
+    check_digit = digits[-1]
+    payload = digits[:-1]
+
+    total = 0
+    multiplier = 3
+    for d in reversed(payload):
+        total += d * multiplier
+        multiplier = 1 if multiplier == 3 else 3
+
+    calc_check = (10 - (total % 10)) % 10
+    return calc_check == check_digit
+
+
+def extract_ean_from_image(image: Image.Image) -> str | None:
+    """
+    Extract best EAN/UPC code candidate from an image using multi-pass OCR
+    and candidate scoring (preferring labeled EANs, valid checksums, and standard lengths).
+    """
+    image_rgb = image.convert("RGB")
+
+    # Resize up if image resolution is low to improve OCR on small font text
+    w, h = image_rgb.size
+    if w < 1000 or h < 1000:
+        scale = max(1000 / w, 1000 / h)
+        new_size = (int(w * scale), int(h * scale))
+        img_resized = image_rgb.resize(new_size, Image.Resampling.LANCZOS)
+    else:
+        img_resized = image_rgb
+
+    # Contrast enhanced version for light gray font
+    gray = img_resized.convert("L")
+    enhanced = ImageEnhance.Contrast(gray).enhance(2.5).filter(ImageFilter.SHARPEN)
+
+    ocr_targets = [
+        (img_resized, "--psm 3"),
+        (img_resized, "--psm 6"),
+        (enhanced, "--psm 3"),
+        (enhanced, "--psm 6"),
+    ]
+
+    candidates = {}  # number_str -> max_score
+
+    ean_label_pattern = re.compile(
+        r"(?:EAN|GTIN|UPC|BARCODE|CODE|CAN|FAN)\s*[:\-.]?\s*([\d\s\-]{8,18})",
+        re.IGNORECASE
+    )
+
+    for img, psm_config in ocr_targets:
+        try:
+            text = pytesseract.image_to_string(img, config=psm_config)
+        except Exception:
+            continue
+
+        # 1. Search for labeled EAN matches
+        for match in ean_label_pattern.finditer(text):
+            raw_digits = re.sub(r"\D", "", match.group(1))
+            if len(raw_digits) > 14:
+                num = raw_digits[:14]
+            else:
+                num = raw_digits
+
+            if 8 <= len(num) <= 14:
+                score = 100
+                if is_valid_ean_checksum(num):
+                    score += 50
+                if len(num) in (13, 12, 14, 8):
+                    score += 30
+                candidates[num] = max(candidates.get(num, -999), score)
+
+        # 2. Search for any sequence of digits (8 to 14 digits)
+        found_numbers = re.findall(r"\b\d{8,14}\b", text)
+        for num in found_numbers:
+            length = len(num)
+            score = 0
+            if is_valid_ean_checksum(num):
+                score += 50
+            if length in (13, 12, 14, 8):
+                score += 30
+            elif length in (11, 9, 10):
+                score -= 30  # Penalty for non-standard / truncated lengths
+
+            candidates[num] = max(candidates.get(num, -999), score)
+
+    if not candidates:
+        return None
+
+    # Pick candidate with highest score (and longest length as tie-breaker)
+    best_candidate = max(candidates.items(), key=lambda item: (item[1], len(item[0])))[0]
+    return best_candidate
+
+
 @app.on_message(filters.photo)
 async def get_qr(client, message):
 
@@ -25,80 +125,16 @@ async def get_qr(client, message):
         # Open image
         image = Image.open(file_path)
 
-        # Convert to RGB
-        image = image.convert("RGB")
+        # Extract EAN using smart multi-pass OCR and validation
+        ean = extract_ean_from_image(image)
 
-        # --------------------------------
-        # OCR
-        # --------------------------------
-
-        # First OCR attempt
-        text = pytesseract.image_to_string(
-            image,
-            config="--psm 6"
-        )
-
-        # Look specifically for EAN followed by number
-        ean_match = re.search(
-            r"EAN\s*[:\-]?\s*(\d{8,14})",
-            text,
-            re.IGNORECASE
-        )
-
-        if ean_match:
-            ean = ean_match.group(1)
-
-        else:
-            # --------------------------------
-            # Enhanced OCR attempt
-            # --------------------------------
-
-            gray = image.convert("L")
-
-            # Increase contrast
-            gray = ImageEnhance.Contrast(gray).enhance(2.5)
-
-            # Sharpen
-            gray = gray.filter(ImageFilter.SHARPEN)
-
-            enhanced_text = pytesseract.image_to_string(
-                gray,
-                config="--psm 6"
+        if not ean:
+            await status.edit_text(
+                "❌ **EAN not found.**\n\n"
+                "Make sure the EAN number is clearly visible "
+                "in the product image."
             )
-
-            ean_match = re.search(
-                r"EAN\s*[:\-]?\s*(\d{8,14})",
-                enhanced_text,
-                re.IGNORECASE
-            )
-
-            if ean_match:
-                ean = ean_match.group(1)
-
-            else:
-                # Find any 8-14 digit number
-                numbers = re.findall(
-                    r"\b\d{8,14}\b",
-                    enhanced_text
-                )
-
-                if not numbers:
-                    # Try original OCR numbers
-                    numbers = re.findall(
-                        r"\b\d{8,14}\b",
-                        text
-                    )
-
-                if not numbers:
-                    await status.edit_text(
-                        "❌ **EAN not found.**\n\n"
-                        "Make sure the EAN number is clearly visible "
-                        "in the product image."
-                    )
-                    return
-
-                # Use first detected EAN-like number
-                ean = numbers[0]
+            return
 
         # --------------------------------
         # Clean EAN
@@ -177,4 +213,4 @@ async def get_qr(client, message):
             try:
                 os.remove(file_path)
             except Exception:
-                pass
+                pass
