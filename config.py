@@ -11,6 +11,6 @@ API_HASH = os.environ.get('API_HASH')
 BOT_TOKEN = os.environ.get('BOT_TOKEN')
 PORT = int(os.environ.get('PORT', 8080))  # Default to 8080 if not set
 OG_BOT_NAME = ('𝑅𝒐𝒛𝒆𝒔𓆩♡𓆪')
-RENDER_EXTERNAL_URL = os.environ.get("RENDER_EXTERNAL_URL") # Don't Edit
+UPTIME_URL = os.environ.get("UPTIME_URL") # Don't Edit
 if not API_ID or not API_HASH or not BOT_TOKEN:
     raise ValueError("Missing required environment variables! Check your .env file.")
