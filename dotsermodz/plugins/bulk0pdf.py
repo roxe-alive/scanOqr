@@ -14,15 +14,13 @@ from reportlab.lib.units import mm
 @app.on_message(filters.command("generatebrpdf"))
 async def generatebrpdf(client, message):
 
-    # --------------------------------------------------
-    # Usage:
+    # -----------------------------------------
     # /generatebrpdf FMRB30526VI02184732 40
-    # --------------------------------------------------
+    # -----------------------------------------
 
     if len(message.command) != 3:
         await message.reply_text(
-            "❌ Invalid usage.\n\n"
-            "Use:\n"
+            "❌ Usage:\n\n"
             "/generatebrpdf <code> <count>\n\n"
             "Example:\n"
             "/generatebrpdf FMRB30526VI02184732 40"
@@ -31,83 +29,56 @@ async def generatebrpdf(client, message):
 
     code = message.command[1]
 
-    # --------------------------------------------------
-    # Count
-    # --------------------------------------------------
-
     try:
         count = int(message.command[2])
     except ValueError:
-        await message.reply_text(
-            "❌ Count must be a number."
-        )
+        await message.reply_text("❌ Count must be a number.")
         return
-
-    # --------------------------------------------------
-    # Validation
-    # --------------------------------------------------
 
     if len(code) <= 5:
+        await message.reply_text("❌ Invalid code.")
+        return
+
+    if count < 1 or count > 100000:
         await message.reply_text(
-            "❌ Invalid code."
+            "❌ Count must be between 1 and 100000."
         )
         return
 
-    if count < 1:
-        await message.reply_text(
-            "❌ Count must be at least 1."
-        )
-        return
-
-    if count > 100000:
-        await message.reply_text(
-            "❌ Maximum count is 100000."
-        )
-        return
-
-    # --------------------------------------------------
-    # Prefix
-    #
-    # Example:
-    # FMRB30526VI02184732
-    #
-    # code[:-5]
-    # = FMRB30526VI02
-    # --------------------------------------------------
+    # -----------------------------------------
+    # Remove last 5 characters
+    # -----------------------------------------
 
     prefix = code[:-5]
 
-    # --------------------------------------------------
+    # -----------------------------------------
     # Generate UNIQUE 5-digit endings
-    # --------------------------------------------------
+    # -----------------------------------------
 
-    numbers = random.sample(
-        range(100000),
-        count
-    )
+    numbers = random.sample(range(100000), count)
 
     codes = [
         prefix + f"{number:05d}"
         for number in numbers
     ]
 
-    # --------------------------------------------------
-    # Create temporary PDF
-    # --------------------------------------------------
+    # -----------------------------------------
+    # Temporary PDF
+    # -----------------------------------------
 
-    temp_file = tempfile.NamedTemporaryFile(
+    temp = tempfile.NamedTemporaryFile(
         suffix=".pdf",
         delete=False
     )
 
-    filename = temp_file.name
-    temp_file.close()
+    filename = temp.name
+    temp.close()
 
     try:
 
-        # --------------------------------------------------
+        # -----------------------------------------
         # A4
-        # --------------------------------------------------
+        # -----------------------------------------
 
         page_width, page_height = A4
 
@@ -116,103 +87,132 @@ async def generatebrpdf(client, message):
             pagesize=A4
         )
 
-        # --------------------------------------------------
+        # -----------------------------------------
         # 4 COLUMNS × 10 ROWS
-        # = 40 BARCODES / PAGE
-        # --------------------------------------------------
+        # -----------------------------------------
 
         columns = 4
         rows = 10
 
-        # --------------------------------------------------
-        # Page margins
-        # --------------------------------------------------
-
-        margin_x = 7 * mm
+        # Margins
+        margin_left = 7 * mm
+        margin_right = 7 * mm
         margin_top = 7 * mm
         margin_bottom = 7 * mm
 
-        # --------------------------------------------------
-        # Spacing between labels
-        # --------------------------------------------------
-
+        # Gap between barcodes
         gap_x = 3 * mm
         gap_y = 2 * mm
 
-        # --------------------------------------------------
-        # Calculate cell size
-        # --------------------------------------------------
+        # -----------------------------------------
+        # Cell dimensions
+        # -----------------------------------------
 
         cell_width = (
             page_width
-            - (2 * margin_x)
-            - ((columns - 1) * gap_x)
+            - margin_left
+            - margin_right
+            - (gap_x * (columns - 1))
         ) / columns
 
         cell_height = (
             page_height
             - margin_top
             - margin_bottom
-            - ((rows - 1) * gap_y)
+            - (gap_y * (rows - 1))
         ) / rows
 
-        # --------------------------------------------------
-        # Generate barcode positions
-        # --------------------------------------------------
+        # -----------------------------------------
+        # Maximum barcode width
+        # -----------------------------------------
+
+        max_barcode_width = cell_width - (3 * mm)
+
+        # -----------------------------------------
+        # Draw barcodes
+        # -----------------------------------------
 
         for index, value in enumerate(codes):
 
-            # Position inside 4 × 10 grid
-            column = index % columns
-            row = index // columns
+            # New page every 40 codes
+            page_position = index % 40
 
-            # Cell X position
+            column = page_position % 4
+            row = page_position // 4
+
+            # Cell X
             x = (
-                margin_x
-                + column * (
-                    cell_width + gap_x
-                )
+                margin_left
+                + column * (cell_width + gap_x)
             )
 
-            # Cell Y position
+            # Cell Y
             y = (
                 page_height
                 - margin_top
-                - ((row + 1) * cell_height)
-                - (row * gap_y)
+                - (row + 1) * cell_height
+                - row * gap_y
             )
 
-            # --------------------------------------------------
-            # Code 128 barcode
-            # --------------------------------------------------
+            # -------------------------------------
+            # Create barcode
+            # -------------------------------------
 
             barcode = code128.Code128(
                 value,
-                barHeight=13 * mm,
-                barWidth=0.25 * mm,
+                barHeight=11 * mm,
+                barWidth=0.18 * mm,
                 humanReadable=True
             )
 
-            # --------------------------------------------------
-            # Center barcode horizontally
-            # --------------------------------------------------
+            # Small readable text
+            barcode.fontSize = 5
+
+            # -------------------------------------
+            # Automatically shrink barcode if needed
+            # -------------------------------------
+
+            if barcode.width > max_barcode_width:
+
+                scale = (
+                    max_barcode_width
+                    / barcode.width
+                )
+
+                barcode.barWidth *= scale
+
+                # Recreate barcode with scaled width
+                barcode = code128.Code128(
+                    value,
+                    barHeight=11 * mm,
+                    barWidth=0.18 * mm * scale,
+                    humanReadable=True
+                )
+
+                barcode.fontSize = 5
+
+            # -------------------------------------
+            # Center horizontally
+            # -------------------------------------
 
             barcode_x = (
                 x
                 + (cell_width - barcode.width) / 2
             )
 
-            # --------------------------------------------------
-            # Vertical position
-            # --------------------------------------------------
+            # -------------------------------------
+            # Center vertically
+            # -------------------------------------
 
             barcode_y = (
-                y + 5 * mm
+                y
+                + (cell_height - barcode.height) / 2
+                + 1 * mm
             )
 
-            # --------------------------------------------------
-            # Draw barcode
-            # --------------------------------------------------
+            # -------------------------------------
+            # Draw
+            # -------------------------------------
 
             barcode.drawOn(
                 pdf,
@@ -220,40 +220,45 @@ async def generatebrpdf(client, message):
                 barcode_y
             )
 
-        # --------------------------------------------------
+            # -------------------------------------
+            # New page after 40
+            # -------------------------------------
+
+            if (
+                page_position == 39
+                and index < len(codes) - 1
+            ):
+                pdf.showPage()
+
+        # -----------------------------------------
         # Save PDF
-        # --------------------------------------------------
+        # -----------------------------------------
 
         pdf.save()
 
-        # --------------------------------------------------
-        # Send PDF to Telegram
-        # --------------------------------------------------
+        # -----------------------------------------
+        # Send PDF
+        # -----------------------------------------
 
         await message.reply_document(
             document=filename,
             caption=(
                 "✅ Barcode PDF generated\n\n"
-                f"📦 Count: {count}\n"
-                "📐 Layout: 4 × 10\n"
+                f"🔢 Codes: {count}\n"
+                "📐 Layout: 4 columns × 10 rows\n"
                 "📄 Page: A4\n"
                 "🏷 Type: Code 128\n"
-                "🔢 Unique codes: Yes"
+                "♻️ Duplicates: No"
             )
         )
 
     except Exception as e:
 
         await message.reply_text(
-            f"❌ Error generating PDF:\n\n"
-            f"`{e}`"
+            f"❌ Error:\n`{e}`"
         )
 
     finally:
-
-        # --------------------------------------------------
-        # Delete temporary PDF
-        # --------------------------------------------------
 
         if os.path.exists(filename):
             try:
