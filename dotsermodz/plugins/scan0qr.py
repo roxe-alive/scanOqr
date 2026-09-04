@@ -8,6 +8,68 @@ import qrcode
 import re
 import os
 
+try:
+    from pyzbar.pyzbar import decode as pyzbar_decode
+    HAS_PYZBAR = True
+except Exception:
+    HAS_PYZBAR = False
+
+try:
+    import cv2
+    import numpy as np
+    HAS_CV2 = True
+except Exception:
+    HAS_CV2 = False
+
+
+def scan_qr_or_barcode(image: Image.Image) -> tuple[str, str] | None:
+    """
+    Scans image directly for QR code or 1D Barcode using pyzbar or OpenCV.
+    Returns tuple of (decoded_data, code_type) if found, else None.
+    """
+    image_rgb = image.convert("RGB")
+
+    # 1. Try pyzbar if available
+    if HAS_PYZBAR:
+        gray = image_rgb.convert("L")
+        enhanced = ImageEnhance.Contrast(gray).enhance(2.0)
+
+        for img in [image_rgb, gray, enhanced]:
+            try:
+                decoded_list = pyzbar_decode(img)
+                if decoded_list:
+                    for obj in decoded_list:
+                        data = obj.data.decode("utf-8", errors="ignore").strip()
+                        code_type = str(obj.type).upper()
+                        if data:
+                            return data, code_type
+            except Exception:
+                pass
+
+    # 2. Try OpenCV cv2 if available
+    if HAS_CV2:
+        try:
+            cv_img = cv2.cvtColor(np.array(image_rgb), cv2.COLOR_RGB2BGR)
+
+            # QR Code Detector
+            qr_detector = cv2.QRCodeDetector()
+            data, bbox, _ = qr_detector.detectAndDecode(cv_img)
+            if data and data.strip():
+                return data.strip(), "QRCODE"
+
+            # Barcode Detector (OpenCV 4.5.3+)
+            if hasattr(cv2, "barcode") and hasattr(cv2.barcode, "BarcodeDetector"):
+                barcode_detector = cv2.barcode.BarcodeDetector()
+                retval, decoded_info, decoded_type, _ = barcode_detector.detectAndDecode(cv_img)
+                if retval and decoded_info:
+                    for d_info, d_type in zip(decoded_info, decoded_type):
+                        if d_info and d_info.strip():
+                            return d_info.strip(), str(d_type).upper()
+        except Exception:
+            pass
+
+    return None
+
 
 def is_valid_ean_checksum(code: str) -> bool:
     """Validate GS1 EAN/UPC/GTIN check digit (lengths 8, 12, 13, 14)."""
@@ -113,7 +175,7 @@ def extract_ean_from_image(image: Image.Image) -> str | None:
 async def get_qr(client, message):
 
     status = await message.reply_text(
-        "🔍 **Reading EAN from image...**"
+        "🔍 **Scanning image for QR / Barcode / EAN...**"
     )
 
     file_path = None
@@ -125,21 +187,64 @@ async def get_qr(client, message):
         # Open image
         image = Image.open(file_path)
 
-        # Extract EAN using smart multi-pass OCR and validation
-        ean = extract_ean_from_image(image)
+        # --------------------------------
+        # 1. Direct QR / Barcode Scanner
+        # --------------------------------
+        scan_result = scan_qr_or_barcode(image)
 
-        if not ean:
-            await status.edit_text(
-                "❌ **EAN not found.**\n\n"
-                "Make sure the EAN number is clearly visible "
-                "in the product image."
+        if scan_result:
+            scanned_data, code_type = scan_result
+
+            clean_code = re.sub(r"\D", "", scanned_data)
+            qr_target_data = clean_code if (8 <= len(clean_code) <= 14) else scanned_data
+
+            # Generate QR Code for scanned data
+            qr = qrcode.QRCode(
+                version=None,
+                error_correction=qrcode.constants.ERROR_CORRECT_M,
+                box_size=12,
+                border=4
+            )
+            qr.add_data(qr_target_data)
+            qr.make(fit=True)
+
+            qr_image = qr.make_image(
+                fill_color="black",
+                back_color="white"
+            )
+
+            output = BytesIO()
+            output.name = "scanned_qr.png"
+            qr_image.save(output, format="PNG")
+            output.seek(0)
+
+            await status.delete()
+
+            await message.reply_photo(
+                photo=output,
+                caption=(
+                    "✅ **Scan Result & QR Generated**\n\n"
+                    f"📱 **Scanned Data:** `{scanned_data}`\n"
+                    f"🏷 **Type Detected:** `{code_type}`\n"
+                    f"🔳 **QR Data:** `{qr_target_data}`"
+                )
             )
             return
 
         # --------------------------------
-        # Clean EAN
+        # 2. OCR Fallback for printed EAN text
         # --------------------------------
+        ean = extract_ean_from_image(image)
 
+        if not ean:
+            await status.edit_text(
+                "❌ **No QR Code, Barcode, or EAN text found.**\n\n"
+                "Make sure the image contains a readable QR code, barcode, "
+                "or printed EAN number."
+            )
+            return
+
+        # Clean EAN
         ean = re.sub(r"\D", "", ean)
 
         # Validate length
@@ -149,19 +254,13 @@ async def get_qr(client, message):
             )
             return
 
-        # --------------------------------
         # Generate QR
-        # --------------------------------
-
         qr = qrcode.QRCode(
             version=None,
             error_correction=qrcode.constants.ERROR_CORRECT_M,
             box_size=12,
             border=4
         )
-
-        # IMPORTANT:
-        # QR contains ONLY the EAN digits
         qr.add_data(ean)
         qr.make(fit=True)
 
@@ -170,39 +269,26 @@ async def get_qr(client, message):
             back_color="white"
         )
 
-        # --------------------------------
-        # Save QR in memory
-        # --------------------------------
-
         output = BytesIO()
         output.name = f"{ean}.png"
-
-        qr_image.save(
-            output,
-            format="PNG"
-        )
-
+        qr_image.save(output, format="PNG")
         output.seek(0)
-
-        # --------------------------------
-        # Send QR
-        # --------------------------------
 
         await status.delete()
 
         await message.reply_photo(
             photo=output,
             caption=(
-                "✅ **QR Generated**\n\n"
-                f"📦 EAN: `{ean}`\n"
-                f"🔳 QR Data: `{ean}`"
+                "✅ **EAN OCR & QR Generated**\n\n"
+                f"📦 **EAN:** `{ean}`\n"
+                f"🔳 **QR Data:** `{ean}`"
             )
         )
 
     except Exception as e:
 
         await status.edit_text(
-            "❌ **Error while generating QR**\n\n"
+            "❌ **Error while processing image**\n\n"
             f"`{str(e)}`"
         )
 
@@ -213,4 +299,5 @@ async def get_qr(client, message):
             try:
                 os.remove(file_path)
             except Exception:
-                pass
+                pass
+
