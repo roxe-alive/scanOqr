@@ -1,8 +1,8 @@
 import random
 from dotsermodz import app
+from pyrogram import  filters
 
-
-@app.command("generatecode")
+@app.on_message(filters.command("generatecode"))
 async def generatecode(message):
     # Expected:
     # /generatecode FMRB30526VI02184732 20
